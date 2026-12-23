@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1a1a4e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231a1a4e'/%3E%3Crect x='14' y='14' width='36' height='36' rx='4' fill='%23ffd24a'/%3E%3Crect x='22' y='24' width='6' height='8' fill='%23141433'/%3E%3Crect x='36' y='24' width='6' height='8' fill='%23141433'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231a1a4e'/%3E%3Crect x='14' y='14' width='36' height='36' rx='4' fill='%23ffd24a'/%3E%3C/svg%3E">
+<link rel="manifest" href='data:application/manifest+json,{"name":"Cube Dash","short_name":"Cube Dash","start_url":".","display":"standalone","background_color":"%231a1a4e","theme_color":"%231a1a4e","icons":[{"src":"data:image/svg+xml,%253Csvg xmlns=%2527http://www.w3.org/2000/svg%2527 viewBox=%25270 0 64 64%2527%253E%253Crect width=%252764%2527 height=%252764%2527 rx=%252712%2527 fill=%2527%25231a1a4e%2527/%253E%253Crect x=%252714%2527 y=%252714%2527 width=%252736%2527 height=%252736%2527 rx=%25274%2527 fill=%2527%2523ffd24a%2527/%253E%253C/svg%253E","sizes":"any","type":"image/svg+xml","purpose":"any"}]}'
+<title>Cube Dash</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0b0b1e; overflow: hidden; }
+  canvas { display: block; margin: 0 auto; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+"use strict";
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+function resize() {
+  canvas.width = Math.min(window.innerWidth, 900);
+  canvas.height = Math.min(window.innerHeight, 540);
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---------- Константы ----------
+const GROUND_Y = () => canvas.height - 90;
+const CEIL_Y = 54;            // потолок в режиме корабля
+const GRAVITY = 2600;         // px/s^2
+const JUMP_V = -820;
+const SPEED = 420;
+const CUBE_SIZE = 42;
+const SHIP_SIZE = 36;
+
+const SHIP_GRAV = 2150;       // гравитация корабля (тяжёлый)
+const SHIP_THRUST = 2850;     // тяга при удержании
+const SHIP_VMAX = 570;
+
+// ---------- Цвета иконок ----------
+const COLORS = ["#ffd24a", "#4fd1ff", "#39d353", "#ff4d6d", "#ff8a3d", "#f2f2f2"];
+let colorIdx = Math.max(0, COLORS.indexOf(localStorage.getItem("cube_dash_color"))) || 0;
+function playerColor() { return COLORS[colorIdx]; }
+function playerDark() {
+  // затемнённый вариант для обводки глаз
+  const c = playerColor();
+  return c === "#f2f2f2" ? "#777" : "#141433";
+}
+
+// ---------- Состояние ----------
+let state = "menu"; // menu | play | dead
+let score = 0, best = +(localStorage.getItem("cube_dash_best") || 0);
+let attempts = 1;
+let obstacles = [];
+let particles = [];
+let bgHills = [];
+let worldX = 0;
+let shakeT = 0;
+let portalFlash = 0;
+
+const player = {
+  x: 160, y: 0, vy: 0, onGround: true, rot: 0,
+  mode: "cube", jumpHeld: false
+};
+let spawnMode = "cube"; // режим игрока в точке спавна (спавн всегда впереди)
+
+// ---------- Генерация препятствий ----------
+let nextSpawnX = 600;
+
+function addSpike(x, flip) {
+  obstacles.push({ type: "spike", x, w: 34, h: 34, flip: !!flip });
+}
+
+function spawnObstacle() {
+  const r = Math.random();
+  if (r < 0.12) {
+    // портал смены режима
+    const to = spawnMode === "cube" ? "ship" : "cube";
+    obstacles.push({ type: "portal", x: nextSpawnX, w: 34, h: 190, to });
+    spawnMode = to;
+    nextSpawnX += 260 + Math.random() * 200;
+    return;
+  }
+  if (spawnMode === "cube") {
+    if (r < 0.45) {
+      const n = Math.random() < 0.3 ? 2 : 1;
+      for (let i = 0; i < n; i++) addSpike(nextSpawnX + i * 34, false);
+      nextSpawnX += 34 * n + 220 + Math.random() * 260;
+    } else if (r < 0.7) {
+      const h = 40 + Math.floor(Math.random() * 3) * 30;
+      obstacles.push({ type: "block", x: nextSpawnX, w: 60 + Math.random() * 60, h });
+      nextSpawnX += 200 + Math.random() * 260;
+    } else if (r < 0.85) {
+      addSpike(nextSpawnX, false);
+      obstacles.push({ type: "block", x: nextSpawnX + 90, w: 90, h: 60 });
+      nextSpawnX += 260 + Math.random() * 240;
+    } else {
+      for (let i = 0; i < 3; i++) addSpike(nextSpawnX + i * 34, false);
+      nextSpawnX += 280 + Math.random() * 280;
+    }
+  } else {
+    // препятствия для корабля
+    if (r < 0.35) {
+      // ряд нижних шипов
+      const n = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < n; i++) addSpike(nextSpawnX + i * 34, false);
+      nextSpawnX += 240 + Math.random() * 220;
+    } else if (r < 0.7) {
+      // ряд верхних (свисающих) шипов
+      const n = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < n; i++) addSpike(nextSpawnX + i * 34, true);
+      nextSpawnX += 240 + Math.random() * 220;
+    } else {
+      // шахматка: снизу и сверху со сдвигом
+      addSpike(nextSpawnX, false);
+      addSpike(nextSpawnX + 40, false);
+      addSpike(nextSpawnX + 150, true);
+      addSpike(nextSpawnX + 190, true);
+      nextSpawnX += 320 + Math.random() * 220;
+    }
+  }
+}
+
+function resetRun(full) {
+  if (full) { attempts = 1; score = 0; }
+  obstacles = [];
+  particles = [];
+  worldX = 0;
+  nextSpawnX = 600;
+  spawnMode = "cube";
+  player.mode = "cube";
+  player.x = 160;
+  player.y = GROUND_Y() - CUBE_SIZE;
+  player.vy = 0;
+  player.rot = 0;
+  player.onGround = true;
+  bgHills = [];
+  for (let i = 0; i < 8; i++) {
+    bgHills.push({ x: i * 260, h: 40 + Math.random() * 90 });
+  }
+}
+
+// ---------- Управление ----------
+function startPlay() {
+  state = "play";
+  resetRun(state === "menu"); // из меню — полный сброс, после смерти — новая попытка
+}
+function jumpPress() {
+  if (state === "menu") { startPlay(); return; }
+  if (state === "dead") { attempts++; startPlay(); return; }
+  if (player.mode === "cube" && player.onGround) {
+    player.vy = JUMP_V;
+    player.onGround = false;
+    burst(player.x + CUBE_SIZE / 2, player.y + CUBE_SIZE, 6, "#7df");
+  }
+}
+
+window.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "ArrowUp") {
+    e.preventDefault();
+    if (!player.jumpHeld) { player.jumpHeld = true; jumpPress(); }
+  }
+});
+window.addEventListener("keyup", e => {
+  if (e.code === "Space" || e.code === "ArrowUp") player.jumpHeld = false;
+});
+
+canvas.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  if (state === "dead" && menuBtnRect &&
+      e.offsetX >= menuBtnRect.x && e.offsetX <= menuBtnRect.x + menuBtnRect.w &&
+      e.offsetY >= menuBtnRect.y && e.offsetY <= menuBtnRect.y + menuBtnRect.h) {
+    state = "menu";
+    resetRun(true);
+    return;
+  }
+  player.jumpHeld = true;
+  if (state === "menu" && tryPickColor(e.offsetX, e.offsetY)) { player.jumpHeld = false; return; }
+  jumpPress();
+});
+canvas.addEventListener("pointerup", () => { player.jumpHeld = false; });
+canvas.addEventListener("pointercancel", () => { player.jumpHeld = false; });
+window.addEventListener("keydown", e => {
+  if (e.code === "Escape" && state === "dead") { state = "menu"; resetRun(true); }
+});
+
+// ---------- Выбор цвета в меню ----------
+let swatches = [];
+let menuBtnRect = null;
+function tryPickColor(mx, my) {
+  for (const s of swatches) {
+    const dx = mx - s.x, dy = my - s.y;
+    if (dx * dx + dy * dy <= s.r * s.r + 6) {
+      colorIdx = s.idx;
+      localStorage.setItem("cube_dash_color", colorIdx);
+      burst(s.x, s.y, 8, COLORS[s.idx]);
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- Частицы ----------
+function burst(x, y, n, color) {
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x, y,
+      vx: -60 - Math.random() * 160,
+      vy: -Math.random() * 220,
+      life: 0.4 + Math.random() * 0.4,
+      t: 0,
+      color,
+      size: 3 + Math.random() * 4
+    });
+  }
+}
+
+// ---------- Смерть ----------
+function die() {
+  if (state !== "play") return;
+  state = "dead";
+  shakeT = 0.35;
+  const c = player.mode === "cube" ? CUBE_SIZE : SHIP_SIZE;
+  burst(player.x + c / 2, player.y + c / 2, 26, "#ffd24a");
+  if (score > best) {
+    best = score;
+    localStorage.setItem("cube_dash_best", best);
+  }
+}
+
+// ---------- Столкновения ----------
+function spikeHit(o, px, py, s) {
+  const ox = o.x - worldX;
+  if (ox > px + s || ox + o.w < px) return false;
+  const cx = px + s / 2;
+  if (o.flip) {
+    return cx > ox + 8 && cx < ox + o.w - 8 && py < CEIL_Y + o.h - 6;
+  }
+  return cx > ox + 8 && cx < ox + o.w - 8 && py + s > GROUND_Y() - o.h + 6;
+}
+
+function checkSpikes(s) {
+  const px = player.x, py = player.y;
+  for (const o of obstacles) {
+    if (o.type !== "spike") continue;
+    if (spikeHit(o, px, py, s)) { die(); return true; }
+  }
+  return false;
+}
+
+function checkPortals() {
+  const px = player.x + (player.mode === "cube" ? CUBE_SIZE : SHIP_SIZE) / 2;
+  for (const o of obstacles) {
+    if (o.type !== "portal") continue;
+    const ox = o.x - worldX;
+    if (px >= ox && px <= ox + o.w && player.mode !== o.to) {
+      player.mode = o.to;
+      portalFlash = 0.25;
+      const col = o.to === "ship" ? "#b26bff" : "#39d353";
+      burst(px, player.y + 20, 18, col);
+      player.vy *= 0.4;
+    }
+  }
+}
+
+// куб: шипы убивают, блоки — платформы, на которые встаём сверху
+function updateCubePhysics(dt) {
+  if (player.jumpHeld && player.onGround) {
+    player.vy = JUMP_V;
+    player.onGround = false;
+  }
+  player.vy += GRAVITY * dt;
+  player.y += player.vy * dt;
+  if (checkSpikes(CUBE_SIZE)) return;
+
+  const s = CUBE_SIZE;
+  const ground = GROUND_Y() - s;
+  let landed = false, landY = ground;
+  for (const o of obstacles) {
+    if (o.type !== "block") continue;
+    const ox = o.x - worldX;
+    const oy = GROUND_Y() - o.h;
+    if (player.x + s > ox && player.x < ox + o.w && player.y + s <= oy + 14) {
+      landed = true;
+      landY = Math.min(landY, oy);
+    }
+  }
+  if (landed) {
+    if (player.y > landY) {
+      if (!player.onGround) burst(player.x + s / 2, landY + s, 5, "#c9a6ff");
+      player.y = landY;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  } else if (player.y >= ground) {
+    if (!player.onGround) burst(player.x + s / 2, ground + s, 5, "#8af");
+    player.y = ground;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  if (!player.onGround) player.rot += dt * 7;
+  else {
+    const q = Math.PI / 2;
+    player.rot = Math.round(player.rot / q) * q;
+  }
+}
+
+// корабль: удержание — вверх, потолок и пол — безопасные
+function updateShipPhysics(dt) {
+  if (player.jumpHeld) player.vy -= SHIP_THRUST * dt;
+  else player.vy += SHIP_GRAV * dt;
+  player.vy = Math.max(-SHIP_VMAX, Math.min(SHIP_VMAX, player.vy));
+  player.y += player.vy * dt;
+  if (checkSpikes(SHIP_SIZE)) return;
+
+  const s = SHIP_SIZE;
+  const ground = GROUND_Y() - s;
+  if (player.y < CEIL_Y) { player.y = CEIL_Y; player.vy = Math.max(0, player.vy); }
+  if (player.y > ground) { player.y = ground; player.vy = Math.min(0, player.vy); }
+
+  // струя при полёте вверх
+  if (player.jumpHeld && Math.random() < 0.5) {
+    particles.push({
+      x: player.x, y: player.y + s - 6,
+      vx: -140 - Math.random() * 120, vy: 60 + Math.random() * 120,
+      life: 0.3, t: 0, color: "#ffb347", size: 3 + Math.random() * 3
+    });
+  }
+}
+
+// ---------- Обновление ----------
+let lastT = 0;
+function update(dt) {
+  shakeT = Math.max(0, shakeT - dt);
+  portalFlash = Math.max(0, portalFlash - dt);
+
+  if (state === "play") {
+    worldX += SPEED * dt;
+    score = Math.floor(worldX / 10);
+
+    if (player.mode === "cube") updateCubePhysics(dt);
+    else updateShipPhysics(dt);
+
+    if (state === "play") checkPortals();
+
+    while (nextSpawnX < worldX + canvas.width + 200) spawnObstacle();
+    obstacles = obstacles.filter(o => o.x + o.w > worldX - 100);
+  }
+
+  for (const p of particles) {
+    p.t += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 900 * dt;
+  }
+  particles = particles.filter(p => p.t < p.life);
+}
+
+// ---------- Отрисовка ----------
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  let sx = 0, sy = 0;
+  if (shakeT > 0) {
+    sx = (Math.random() - 0.5) * 12 * shakeT * 3;
+    sy = (Math.random() - 0.5) * 12 * shakeT * 3;
+  }
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#1a1a4e");
+  g.addColorStop(1, "#3a1f5e");
+  ctx.fillStyle = g;
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  // звёзды
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  for (let i = 0; i < 40; i++) {
+    const sxp = ((i * 173 + 60) % (W + 200)) - (worldX * 0.05) % (W + 200);
+    const syp = (i * 97) % (H * 0.6);
+    ctx.fillRect(((sxp % (W + 200)) + W + 200) % (W + 200) - 100, syp, 2, 2);
+  }
+
+  // холсты фона
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  for (const h of bgHills) {
+    const hx = ((h.x - worldX * 0.3) % (W + 520) + W + 520) % (W + 520) - 260;
+    ctx.beginPath();
+    ctx.moveTo(hx - 130, H);
+    ctx.lineTo(hx, H - 60 - h.h);
+    ctx.lineTo(hx + 130, H);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const gy = GROUND_Y();
+
+  // потолок в режиме корабля
+  if (player.mode === "ship") {
+    ctx.fillStyle = "rgba(79,209,255,0.35)";
+    ctx.fillRect(-20, CEIL_Y - 3, W + 40, 3);
+    ctx.fillStyle = "rgba(20,20,51,0.6)";
+    ctx.fillRect(-20, -20, W + 40, CEIL_Y + 3);
+  }
+
+  // земля
+  ctx.fillStyle = "#141433";
+  ctx.fillRect(-20, gy, W + 40, H - gy + 20);
+  ctx.fillStyle = "rgba(255,255,255,0.08)";
+  const lineOff = -(worldX % 80);
+  for (let x = lineOff - 80; x < W + 80; x += 80) ctx.fillRect(x, gy, 40, 4);
+  ctx.fillStyle = "#4fd1ff";
+  ctx.fillRect(-20, gy - 3, W + 40, 3);
+
+  // препятствия
+  for (const o of obstacles) {
+    const ox = o.x - worldX;
+    if (ox < -100 || ox > W + 100) continue;
+
+    if (o.type === "spike") {
+      ctx.beginPath();
+      if (o.flip) {
+        ctx.moveTo(ox, CEIL_Y);
+        ctx.lineTo(ox + o.w / 2, CEIL_Y + o.h);
+        ctx.lineTo(ox + o.w, CEIL_Y);
+      } else {
+        ctx.moveTo(ox, gy);
+        ctx.lineTo(ox + o.w / 2, gy - o.h);
+        ctx.lineTo(ox + o.w, gy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "#ff4d6d";
+      ctx.fill();
+      ctx.strokeStyle = "#ffd6de";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (o.type === "block") {
+      const oy = GROUND_Y() - o.h;
+      ctx.fillStyle = "#5a3fa0";
+      ctx.fillRect(ox, oy, o.w, o.h);
+      ctx.strokeStyle = "#9d7bff";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(ox + 1.5, oy + 1.5, o.w - 3, o.h - 3);
+      ctx.fillStyle = "rgba(255,255,255,0.12)";
+      ctx.fillRect(ox, oy, o.w, 6);
+    } else if (o.type === "portal") {
+      const pc = o.to === "ship" ? "#b26bff" : "#39d353";
+      const py0 = gy - o.h;
+      ctx.save();
+      ctx.strokeStyle = pc;
+      ctx.lineWidth = 8;
+      ctx.shadowColor = pc;
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.ellipse(ox + o.w / 2, py0 + o.h / 2, o.w / 2, o.h / 2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = pc;
+      ctx.fill();
+      ctx.restore();
+      // пиктограмма режима
+      ctx.fillStyle = pc;
+      ctx.font = "bold 13px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(o.to === "ship" ? "КОРАБЛЬ" : "КУБ", ox + o.w / 2, py0 - 8);
+    }
+  }
+
+  // игрок
+  if (state !== "dead") {
+    ctx.save();
+    const size = player.mode === "cube" ? CUBE_SIZE : SHIP_SIZE;
+    ctx.translate(player.x + size / 2, player.y + size / 2);
+    if (player.mode === "cube") {
+      ctx.rotate(player.rot);
+      ctx.fillStyle = playerColor();
+      ctx.fillRect(-size / 2, -size / 2, size, size);
+      ctx.strokeStyle = "#fff";
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(-size / 2 + 1.5, -size / 2 + 1.5, size - 3, size - 3);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = playerDark();
+      ctx.fillRect(-12, -10, 7, 9);
+      ctx.fillRect(5, -10, 7, 9);
+    } else {
+      // кораблик: куб поменьше + крыло
+      const bs = SHIP_SIZE - 8;
+      ctx.fillStyle = playerColor();
+      ctx.beginPath();
+      ctx.moveTo(-bs / 2 - 10, bs / 2);
+      ctx.lineTo(bs / 2 + 4, bs / 2);
+      ctx.lineTo(bs / 2 - 2, bs / 2 + 10);
+      ctx.lineTo(-bs / 2 - 4, bs / 2 + 10);
+      ctx.closePath();
+      ctx.fill(); // корпус
+      ctx.fillRect(-bs / 2, -bs / 2 - 4, bs, bs);
+      ctx.strokeStyle = "#fff";
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(-bs / 2 + 1, -bs / 2 - 3, bs - 2, bs - 2);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = playerDark();
+      ctx.fillRect(-bs / 2 + 3, -bs / 2 - 1, 6, 7);
+      ctx.fillRect(bs / 2 - 9, -bs / 2 - 1, 6, 7);
+    }
+    ctx.restore();
+  }
+
+  // частицы
+  for (const p of particles) {
+    ctx.globalAlpha = 1 - p.t / p.life;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // вспышка портала
+  if (portalFlash > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${portalFlash * 1.2})`;
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+  }
+
+  // HUD
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 22px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("Счёт: " + score, 16, 34);
+  ctx.font = "16px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,0.75)";
+  ctx.fillText("Рекорд: " + best + "   Попытка: " + attempts, 16, 58);
+  ctx.fillStyle = player.mode === "ship" ? "#b26bff" : "rgba(255,255,255,0.75)";
+  ctx.textAlign = "right";
+  ctx.fillText("Режим: " + (player.mode === "ship" ? "корабль" : "куб"), W - 16, 34);
+  ctx.textAlign = "left";
+
+  // прогресс-бар
+  const prog = Math.min(1, worldX / 20000);
+  ctx.fillStyle = "rgba(255,255,255,0.2)";
+  ctx.fillRect(W / 2 - 150, 22, 300, 10);
+  ctx.fillStyle = "#4fd1ff";
+  ctx.fillRect(W / 2 - 150, 22, 300 * prog, 10);
+
+  // экраны
+  menuBtnRect = null;
+  if (state === "menu") {
+    overlayMenu();
+  } else if (state === "dead") {
+    overlaySimple(
+      "ПОПЫТКА " + attempts,
+      "Счёт: " + score + "   Рекорд: " + best,
+      "Прыгни, чтобы начать заново"
+    );
+  }
+
+  ctx.restore();
+}
+
+function overlaySimple(title, line1, line2) {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = "rgba(5,5,20,0.55)";
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd24a";
+  ctx.font = "bold 52px system-ui, sans-serif";
+  ctx.fillText(title, W / 2, H / 2 - 50);
+  ctx.fillStyle = "#fff";
+  ctx.font = "20px system-ui, sans-serif";
+  ctx.fillText(line1, W / 2, H / 2);
+  ctx.fillStyle = "rgba(255,255,255,0.7)";
+  ctx.fillText(line2, W / 2, H / 2 + 30);
+
+  // кнопка «В меню»
+  const bw = 170, bh = 44, bx = W / 2 - bw / 2, by = H / 2 + 60;
+  ctx.fillStyle = "rgba(79,209,255,0.18)";
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = "#4fd1ff";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(bx, by, bw, bh);
+  ctx.fillStyle = "#4fd1ff";
+  ctx.font = "bold 18px system-ui, sans-serif";
+  ctx.fillText("В МЕНЮ", W / 2, by + 28);
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.font = "14px system-ui, sans-serif";
+  ctx.fillText("или клавиша Esc", W / 2, by + bh + 22);
+  menuBtnRect = { x: bx, y: by, w: bw, h: bh };
+  ctx.textAlign = "left";
+}
+
+function overlayMenu() {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = "rgba(5,5,20,0.55)";
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+
+  ctx.fillStyle = "#ffd24a";
+  ctx.font = "bold 56px system-ui, sans-serif";
+  ctx.fillText("CUBE DASH", W / 2, H / 2 - 110);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "20px system-ui, sans-serif";
+  ctx.fillText("Пробел / клик / тап — прыжок. Удерживай для серии прыжков.", W / 2, H / 2 - 66);
+  ctx.fillStyle = "rgba(255,255,255,0.7)";
+  ctx.fillText("Фиолетовый портал — корабль: держи кнопку, чтобы лететь вверх.", W / 2, H / 2 - 38);
+
+  // свотчи цвета
+  swatches = [];
+  const n = COLORS.length, gap = 56;
+  const startX = W / 2 - (n - 1) * gap / 2, sy = H / 2 + 20;
+  ctx.font = "16px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(255,255,255,0.7)";
+  ctx.fillText("Цвет иконки — кликни по кружку", W / 2, sy - 38);
+  for (let i = 0; i < n; i++) {
+    const x = startX + i * gap;
+    ctx.beginPath();
+    ctx.arc(x, sy, 17, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[i];
+    ctx.fill();
+    if (i === colorIdx) {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    swatches.push({ x, y: sy, r: 19, idx: i });
+  }
+
+  // превью иконки
+  ctx.save();
+  ctx.translate(W / 2, H / 2 + 78);
+  ctx.fillStyle = playerColor();
+  ctx.fillRect(-CUBE_SIZE / 2, -CUBE_SIZE / 2, CUBE_SIZE, CUBE_SIZE);
+  ctx.strokeStyle = "#fff";
+  ctx.globalAlpha = 0.6;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(-CUBE_SIZE / 2 + 1.5, -CUBE_SIZE / 2 + 1.5, CUBE_SIZE - 3, CUBE_SIZE - 3);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = playerDark();
+  ctx.fillRect(-12, -10, 7, 9);
+  ctx.fillRect(5, -10, 7, 9);
+  ctx.restore();
+
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.font = "18px system-ui, sans-serif";
+  ctx.fillText("Клик в любом другом месте — начать игру", W / 2, H / 2 + 130);
+}
+
+// ---------- Цикл ----------
+resetRun(true);
+function loop(t) {
+  const dt = Math.min(0.033, (t - lastT) / 1000 || 0.016);
+  lastT = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
